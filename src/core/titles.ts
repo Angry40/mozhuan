@@ -49,12 +49,18 @@ function isVolumeUnit(unit: string): boolean {
 }
 
 const CHAPTER_RE = new RegExp(
-  `^(?:(?:正文|VIP|vip)\\s*[·:：\\-—]?\\s*)?第[\\s\\u3000]*([0-9]{1,7}|[${CN_DIGITS}]+)[\\s\\u3000]*([章节回集部篇幕卷册])(?:[\\s\\u3000]*[:：·\\-—、,，.。]?[\\s\\u3000]*)(.*)$`,
+  `^(?:(?:正文|VIP|vip)\\s*[·:：\\-—]?\\s*)?第[\\s\\u3000]*([0-9]{1,7}|[${CN_DIGITS}]+)[\\s\\u3000]*([章节回集部篇幕卷册])([\\s\\u3000]*[:：·\\-—、,，.。]?[\\s\\u3000]*)(.*)$`,
 );
 
+/**
+ * 特殊章节标题（序章 / 楔子 / 番外 …）。标签后只允许三种情况：紧跟分隔符
+ * （空白、冒号、顿号、破折号）、紧跟括号副标题（`序章（上）`）、或只剩尾部
+ * 标点（`序章。`）。否则 `序言内容。`「序章里的人」这类以特殊词打头的正文
+ * 句子会被误判成标题。
+ */
 const SPECIAL_RE = new RegExp(
   '^(序章|序言|楔子|引子|前言|后记|尾声|终章|大结局|番外篇?|外传|完本感言|作者的话)' +
-    '(?:[\\s\\u3000]*[:：·\\-—、]?[\\s\\u3000]*(.*))?$',
+    '(?:(?:[\\s\\u3000]+|[:：·\\-—、]+)[\\s\\u3000]*(.*)|([（(【\\[].*)|[。．.！？!?；;…]+)?$',
 );
 
 const EN_CHAPTER_RE = /^chapter\s+([0-9]+|[ivxlcdm]+)\b[\s:：.\-—]*(.*)$/i;
@@ -71,9 +77,17 @@ export function charLength(input: string): number {
   return Array.from(input).length;
 }
 
+/**
+ * 句末标点在 TXT 里经常被顺手敲进标题（`第一章 初入江湖。`），它属于噪声而不是
+ * 标题的一部分：留在 `subtitle` 里会一路带到目录和页面上。正文句子的判定另见
+ * `looksLikeSentence`，那里看的是整行，不会被这里影响。
+ */
+const TRAILING_TITLE_PUNCTUATION = /[\s\u3000]*[。．.！？!?；;…]+$/u;
+
 function cleanSubtitle(value: string | undefined): string {
   return (value ?? '')
     .replace(/^[\s\u3000:：·\-—、,，.。]+/, '')
+    .replace(TRAILING_TITLE_PUNCTUATION, '')
     .replace(/[\s\u3000]+$/, '')
     .trim();
 }
@@ -194,7 +208,9 @@ export function parseHeading(line: string): HeadingParts | null {
   if (chapterMatch) {
     const numberText = chapterMatch[1];
     const unit = chapterMatch[2];
-    const subtitle = cleanSubtitle(chapterMatch[3]);
+    const separator = chapterMatch[3];
+    const body = chapterMatch[4] ?? '';
+    const subtitle = cleanSubtitle(body);
     const numberValue = parseNumberToken(numberText);
     return {
       raw: normalized,
@@ -204,6 +220,7 @@ export function parseHeading(line: string): HeadingParts | null {
       numberText,
       numberValue,
       subtitle,
+      body: `${separator}${body}`,
       special: false,
     };
   }
@@ -217,6 +234,7 @@ export function parseHeading(line: string): HeadingParts | null {
       numberText: '',
       numberValue: null,
       subtitle: '',
+      body: '',
       special: true,
     };
   }
@@ -224,6 +242,7 @@ export function parseHeading(line: string): HeadingParts | null {
   const specialMatch = SPECIAL_RE.exec(normalized);
   if (specialMatch) {
     const label = specialMatch[1];
+    const specialBody = specialMatch[2] ?? specialMatch[3] ?? '';
     return {
       raw: normalized,
       kind: 'special',
@@ -231,7 +250,8 @@ export function parseHeading(line: string): HeadingParts | null {
       unit: '',
       numberText: '',
       numberValue: null,
-      subtitle: cleanSubtitle(specialMatch[2]),
+      subtitle: cleanSubtitle(specialBody),
+      body: specialBody,
       special: true,
     };
   }
@@ -249,6 +269,7 @@ export function parseHeading(line: string): HeadingParts | null {
         numberText: token,
         numberValue,
         subtitle: cleanSubtitle(englishChapter[2]),
+        body: englishChapter[2] ?? '',
         special: false,
       };
     }
@@ -265,6 +286,7 @@ export function parseHeading(line: string): HeadingParts | null {
       numberText: '',
       numberValue: null,
       subtitle: cleanSubtitle(englishSpecial[2]),
+      body: englishSpecial[2] ?? '',
       special: true,
     };
   }

@@ -119,6 +119,38 @@ describe('parseHeading', () => {
   it('does not treat prose as a heading', () => {
     expect(parseHeading('他翻开第一章，又合上了书。')).toBeNull();
   });
+
+  it('strips sentence punctuation that was typed into the title', () => {
+    expect(parseHeading('第一章 初入江湖。')?.subtitle).toBe('初入江湖');
+    expect(parseHeading('第一章 初入江湖。')?.marker).toBe('第一章');
+    expect(parseHeading('第二章 风起！')?.subtitle).toBe('风起');
+    expect(parseHeading('番外：小传。')?.subtitle).toBe('小传');
+    expect(parseHeading('第一卷 山雨欲来。')?.subtitle).toBe('山雨欲来');
+    expect(parseHeading('Chapter 1: The Rain.')?.subtitle).toBe('The Rain');
+  });
+
+  it('keeps the raw text after the marker so prose can be told apart', () => {
+    // body 保留分隔符与结尾标点，供章节识别判断整行是不是叙述句。
+    expect(parseHeading('第一章 初入江湖。')?.body).toBe(' 初入江湖。');
+    expect(parseHeading('第一章：风起')?.body).toBe('：风起');
+    expect(parseHeading('第一章')?.body).toBe('');
+    expect(parseHeading('序章')?.body).toBe('');
+    expect(parseHeading('番外：小传。')?.body).toBe('小传。');
+  });
+
+  it('still accepts special headings with a subtitle or bracketed suffix', () => {
+    expect(parseHeading('序章。')?.marker).toBe('序章');
+    expect(parseHeading('序章 开端')?.subtitle).toBe('开端');
+    expect(parseHeading('序章（上）')?.marker).toBe('序章');
+    expect(parseHeading('番外篇 往事')?.marker).toBe('番外篇');
+    expect(parseHeading('作者的话')?.marker).toBe('作者的话');
+  });
+
+  it('rejects prose that merely starts with a special label', () => {
+    expect(parseHeading('序言内容。')).toBeNull();
+    expect(parseHeading('序言里的秘密')).toBeNull();
+    expect(parseHeading('作者的话里有话')).toBeNull();
+  });
 });
 
 describe('cleanTitleText', () => {

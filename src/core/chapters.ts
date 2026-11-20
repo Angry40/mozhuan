@@ -24,6 +24,39 @@ export function isBlankLine(line: string | undefined): boolean {
   return line === undefined || line.trim() === '';
 }
 
+/** 句末标点。标题常被顺手敲上这些符号，不应因此失去标题身份。 */
+const SENTENCE_END = /[。！？；…]$/u;
+
+/**
+ * 判断「第X章……」这一行其实是叙述句而不是标题。
+ *
+ * 关键证据是**编号与后文之间有没有分隔符**：
+ *
+ *  - `第一章的内容非常精彩，他读了一夜。` —— 编号后直接接汉字（`的`），说明
+ *    「第一章」只是句子的开头，整行是叙述。
+ *  - `第八章 风波平歇，再收手下！` —— 空格分隔；`第一章：风起，云涌。` ——
+ *    冒号分隔。这类是标题，哪怕副标题里带逗号、结尾带感叹号。
+ *
+ * 只看“副标题里有没有逗号”是不够的：对仗式标题（`风波平歇，再收手下`）带逗号
+ * 十分常见，用逗号判定会把整章判成正文。
+ */
+function looksLikeSentence(line: string, parts: HeadingParts): boolean {
+  if (!SENTENCE_END.test(line)) return false;
+
+  // 特殊标题（序章 / 楔子 / 番外 …）的正则本身已要求「标签后必须是分隔符、
+  // 括号副标题或行尾」，`序言内容。`「序章里的人」这类伪标题在建制阶段就被
+  // 排除了，这里无需再判，否则 `番外 小传。` 会被误伤。
+  if (parts.special) return false;
+
+  // 编号后没有任何内容（`序章。`、`第一章。`）不可能是叙述句。
+  if (!parts.body.trim()) return false;
+
+  // body 保留了编号后的原始分隔符：以空白/标点开头说明是标题式分隔，
+  // 直接以文字开头说明「第X章」只是句子的一部分。
+  const startsWithSeparator = /^[\s\u3000:：·\-—、,，.。]/u.test(parts.body);
+  return !startsWithSeparator;
+}
+
 export function scoreHeading(
   line: string,
   parts: HeadingParts,
@@ -34,15 +67,28 @@ export function scoreHeading(
   let score = 2;
   if (length <= 24) score += 1;
 
-  const endsWithSentencePunctuation = /[。！？；…]$/.test(line);
-  if (!endsWithSentencePunctuation) score += 1;
-  else score -= 2;
+  if (looksLikeSentence(line, parts)) {
+    score -= 3;
+  } else if (SENTENCE_END.test(line)) {
+    // 标题被敲上了句末标点：不奖励，但也不再倒扣到失去标题身份。
+    score += 0;
+  } else {
+    score += 1;
+  }
 
+  // 空行是最强的切分信号。有些 TXT 完全没有空行，但那种文件里标题的编号模式
+  // 本身就足够可靠，上面的句子判定已经负责拦住叙述行。
   if (previousBlank) score += 1;
   if (nextBlank) score += 1;
   if (!parts.subtitle) score += 1;
 
-  const punctuationCount = (line.match(/[，。！？；：“”‘’、]/g) ?? []).length;
+  // 只统计编号之后的正文内部标点：分隔符（`第一章：小传`）和结尾句末标点
+  // （`小传。`）都不该算作“读起来像句子”的证据，否则恰好是标题被多敲了标点
+  // 的那一类会被再次扣分。句子判定已由 looksLikeSentence 负责。
+  const inlineBody = parts.body
+    .replace(/^[\s\u3000:：·\-—、,，.。]+/u, '')
+    .replace(/[\s\u3000]*[。！？；…]+$/u, '');
+  const punctuationCount = (inlineBody.match(/[，。！？；：“”‘’、]/g) ?? []).length;
   if (punctuationCount >= 2) score -= 1;
 
   return score;

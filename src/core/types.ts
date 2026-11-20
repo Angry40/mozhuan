@@ -17,6 +17,12 @@ export interface HeadingParts {
   numberText: string;
   numberValue: number | null;
   subtitle: string;
+  /**
+   * 「第X章」「Chapter N」等编号之后的原文，保留原始分隔符（空格、冒号、顿号）
+   * 与结尾标点。`subtitle` 已经清洗过，这里保留原样，供章节识别判断整行到底
+   * 是标题还是以「第一章……」开头的叙述句。
+   */
+  body: string;
   special: boolean;
 }
 

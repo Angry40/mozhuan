@@ -89,6 +89,120 @@ describe('splitRawChapters', () => {
     expect(result.chapters[0].rawTitle).toBe('全文');
   });
 
+  it('still recognizes headings that end with sentence punctuation', () => {
+    const text = `第一章 初入江湖。
+
+　　雨下了整夜。
+
+第二章 风起！
+
+　　临川城起风了。`;
+
+    const result = splitRawChapters(text);
+    expect(result.hasHeadings).toBe(true);
+    expect(result.chapters).toHaveLength(2);
+    expect(result.chapters[0].rawTitle).toBe('第一章 初入江湖。');
+    expect(result.chapters[1].rawTitle).toBe('第二章 风起！');
+  });
+
+  it('keeps punctuated headings when the file has no blank lines around them', () => {
+    // 很多 TXT 不留空行，标题直接夹在正文行之间；此时标题仍应被识别。
+    const text = `　　他合上书。
+第一章 初入江湖。
+　　雨下了整夜。
+第二章 风起。
+　　临川城起风了。`;
+
+    const result = splitRawChapters(text);
+    expect(result.hasHeadings).toBe(true);
+    expect(result.chapters.map((chapter) => chapter.kind)).toEqual(['preamble', 'chapter', 'chapter']);
+    expect(result.chapters[1].rawTitle).toBe('第一章 初入江湖。');
+    expect(result.chapters[1].lines.join('\n')).toContain('雨下了整夜');
+    expect(result.chapters[2].rawTitle).toBe('第二章 风起。');
+  });
+
+  it('keeps a heading whose separator and sentence punctuation were both typed', () => {
+    // 冒号分隔 + 结尾感叹号：冒号属于标题分隔符，不该被当成句中标点。
+    const text = `第二章：风起！
+
+　　临川城起风了。`;
+
+    const result = splitRawChapters(text);
+    expect(result.hasHeadings).toBe(true);
+    expect(result.chapters).toHaveLength(1);
+    expect(result.chapters[0].rawTitle).toBe('第二章：风起！');
+    expect(result.chapters[0].lines.join('\n')).toContain('临川城起风了');
+  });
+
+  it('keeps a heading whose subtitle contains a comma', () => {
+    // 对仗式标题（`风波平歇，再收手下`）副标题里带逗号很常见，不能因此判成正文。
+    const text = `第八章 风波平歇，再收手下！
+
+　　回到埠头，梁渠交过两文停泊费。`;
+
+    const result = splitRawChapters(text);
+    expect(result.hasHeadings).toBe(true);
+    expect(result.chapters).toHaveLength(1);
+    expect(result.chapters[0].rawTitle).toBe('第八章 风波平歇，再收手下！');
+    expect(result.chapters[0].lines.join('\n')).toContain('回到埠头');
+  });
+
+  it('separates a real heading from a sentence that starts with a chapter number', () => {
+    // 判据是编号与后文之间有没有分隔符，而不是副标题里有没有逗号。
+    const asHeading = `第一章：风起，云涌。
+
+　　正文。`;
+    const headingResult = splitRawChapters(asHeading);
+    expect(headingResult.hasHeadings).toBe(true);
+    expect(headingResult.chapters[0].rawTitle).toBe('第一章：风起，云涌。');
+
+    // 编号后直接接汉字：整行是叙述，不该切出章节。
+    const asSentence = `第一章里写满了风和雨。
+
+　　正文。`;
+    const sentenceResult = splitRawChapters(asSentence);
+    expect(sentenceResult.hasHeadings).toBe(false);
+    expect(sentenceResult.chapters[0].rawTitle).toBe('全文');
+  });
+
+  it('keeps punctuated volume and special headings', () => {
+    const text = `序章。
+
+　　序言内容。
+
+第一卷 山雨欲来。
+
+　　卷首语。
+
+番外：小传。
+
+　　许多年后。`;
+
+    const result = splitRawChapters(text);
+    expect(result.chapters.map((chapter) => chapter.kind)).toEqual([
+      'special',
+      'volume',
+      'special',
+    ]);
+    expect(result.chapters[1].rawTitle).toBe('第一卷 山雨欲来。');
+    expect(result.chapters[2].rawTitle).toBe('番外：小传。');
+  });
+
+  it('ignores prose that merely starts with a special label', () => {
+    const text = `序言内容。
+
+　　正文开始。
+
+序章里的人都很安静。
+
+　　他走进来。`;
+
+    const result = splitRawChapters(text);
+    expect(result.hasHeadings).toBe(false);
+    expect(result.chapters).toHaveLength(1);
+    expect(result.chapters[0].rawTitle).toBe('全文');
+  });
+
   it('detects English chapter headings', () => {
     const text = `Chapter 1: The Rain
 
