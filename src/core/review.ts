@@ -1,4 +1,5 @@
 import { cleanParagraphs } from './paragraphs';
+import { withNumber } from './numbering';
 import { cleanTitleText, formatTitle, normalizeFullWidthDigits, parseHeading } from './titles';
 import type { Chapter, ChapterOverride, Options } from './types';
 
@@ -19,13 +20,17 @@ function remapAnchor(anchor: number, previousCount: number, nextCount: number): 
  * Apply manual chapter edits on top of the generated book. Title edits are
  * re-formatted with the current title options, so changing the title preset or
  * numbering style still updates manually edited titles.
+ *
+ * `override.number` is the explicit renumbering target written by the numbering
+ * review panel and the chapter editor; it wins over whatever digits the title
+ * happens to carry.
  */
 export function applyChapterOverrides(
   chapters: Chapter[],
   overrides: Record<number, ChapterOverride>,
   options: Options,
 ): Chapter[] {
-  return chapters.map((chapter, position) => {
+  return chapters.map((chapter) => {
     const override = overrides[chapter.id];
     if (!override) return chapter;
 
@@ -33,14 +38,29 @@ export function applyChapterOverrides(
     if (override.title && override.title.trim()) {
       const rawTitle = cleanTitleText(override.title, options.title.cleanNoise) || override.title.trim();
       const parts = parseHeading(normalizeFullWidthDigits(rawTitle));
+      // 标题里已经写了编号就用它；否则沿用扫描阶段算好的有效章号，
+      // 不再用「列表位置 + 1」（那个值把卷、开篇也算进去了，必然撞号）。
       const needsNumber =
         options.title.autofillNumber &&
         (!parts ||
           (parts.numberValue === null && !parts.special && parts.kind !== 'english'));
-      const title = formatTitle(rawTitle, parts, options.title, needsNumber ? position + 1 : undefined);
+      const fallbackNumber = chapter.number ?? undefined;
+      const title = formatTitle(
+        rawTitle,
+        parts,
+        options.title,
+        needsNumber ? fallbackNumber : undefined,
+        override.number,
+      );
       const kind =
         parts?.kind === 'volume' ? 'volume' : parts?.special ? 'special' : 'chapter';
-      next = { ...next, rawTitle, title, kind };
+      // 显式章号覆盖优先；否则采用标题本身写明的编号。
+      const nextNumber =
+        override.number ??
+        (parts && !parts.special && parts.numberValue !== null ? parts.numberValue : next.number);
+      next = { ...next, rawTitle, title, kind, number: nextNumber };
+    } else if (override.number !== undefined) {
+      next = withNumber(next, override.number, options.title);
     }
 
     if (override.illustrations !== undefined) {

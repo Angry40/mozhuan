@@ -134,7 +134,7 @@ function rawChaptersFromBareCandidates(
 
   const preambleLines = lines.slice(0, first.lineIndex);
   if (preambleLines.some((line) => line.trim())) {
-    chapters.push({ id: nextId, rawTitle: '开篇', lines: preambleLines, kind: 'preamble' });
+    chapters.push({ id: nextId, rawTitle: '开篇', lines: preambleLines, kind: 'preamble', parts: null });
     nextId += 1;
   }
 
@@ -144,6 +144,8 @@ function rawChaptersFromBareCandidates(
     chapters.push({
       id: nextId,
       rawTitle: candidate.line,
+      // 无编号短标题没有结构可解析，parts 留空，由 pipeline 自动补号。
+      parts: null,
       lines: lines.slice(candidate.lineIndex + 1, next ? next.lineIndex : lines.length),
       kind: 'chapter',
     });
@@ -175,9 +177,73 @@ function chunkByLength(lines: string[], target = 3000): RawChapter[] {
   return groups.map((groupLines, index) => ({
     id: index,
     rawTitle: `第${index + 1}节`,
+    parts: null,
     lines: groupLines,
     kind: 'fallback' as const,
   }));
+}
+
+/**
+ * 「篇 / 集 / 幕」默认是章级单位（`第三篇 结局` 就是一章）。但当全书完全没有
+ * `卷 / 册 / 部`，而篇级标题之间的章号出现「回到 1」的重置时，说明作者其实是在
+ * 用篇当作分卷：此时把它们提升为卷，否则卷内重置的章号会被判成大量异常。
+ *
+ * 三个条件必须同时满足，避免把普通的分篇书误改成卷：
+ *  1. 全书没有 `卷 / 册 / 部` 标题；
+ *  2. `篇 / 集 / 幕` 标题至少 2 个；
+ *  3. 至少一处篇内首章相对于相邻篇重新从 1（或更小）开始。
+ */
+function promoteStructuralUnits(chapters: RawChapter[]): void {
+  if (chapters.some((chapter) => chapter.kind === 'volume')) return;
+
+  const structural = chapters.filter(
+    (chapter) => chapter.parts?.kind === 'chapter' && ['篇', '集', '幕'].includes(chapter.parts.unit),
+  );
+  if (structural.length < 2) return;
+
+  const indexOf = new Map<RawChapter, number>();
+  chapters.forEach((chapter, index) => indexOf.set(chapter, index));
+
+  let resets = 0;
+  for (let i = 1; i < structural.length; i += 1) {
+    const previous = structural[i - 1];
+    const current = structural[i];
+    const firstNumber = firstCountableNumberAfter(chapters, indexOf.get(current)!);
+    const previousLast = lastCountableNumberBefore(chapters, indexOf.get(previous)!);
+    if (firstNumber === null) continue;
+    if (firstNumber <= 1 || (previousLast !== null && firstNumber <= previousLast)) {
+      resets += 1;
+    }
+  }
+  if (resets === 0) return;
+
+  for (const chapter of structural) {
+    chapter.kind = 'volume';
+    if (chapter.parts) {
+      chapter.parts.kind = 'volume';
+      chapter.parts.form = 'di';
+    }
+  }
+}
+
+function firstCountableNumberAfter(chapters: RawChapter[], from: number): number | null {
+  for (let i = from + 1; i < chapters.length; i += 1) {
+    const parts = chapters[i].parts;
+    if (parts && !parts.special && parts.kind !== 'volume' && parts.numberValue !== null) {
+      return parts.numberValue;
+    }
+  }
+  return null;
+}
+
+function lastCountableNumberBefore(chapters: RawChapter[], from: number): number | null {
+  for (let i = from - 1; i >= 0; i -= 1) {
+    const parts = chapters[i].parts;
+    if (!parts) continue;
+    if (parts.kind === 'volume') return null;
+    if (!parts.special && parts.numberValue !== null) return parts.numberValue;
+  }
+  return null;
 }
 
 /**
@@ -239,6 +305,7 @@ export function splitRawChapters(
         {
           id: 0,
           rawTitle: '全文',
+          parts: null,
           lines,
           kind: 'fallback',
         },
@@ -257,6 +324,7 @@ export function splitRawChapters(
     chapters.push({
       id: nextId,
       rawTitle: '开篇',
+      parts: null,
       lines: preambleLines,
       kind: 'preamble',
     });
@@ -277,11 +345,13 @@ export function splitRawChapters(
     chapters.push({
       id: nextId,
       rawTitle: candidate.line,
+      parts: candidate.parts,
       lines: lines.slice(candidate.lineIndex + 1, end),
       kind,
     });
     nextId += 1;
   }
 
+  promoteStructuralUnits(chapters);
   return { chapters, hasHeadings: true, bareHeadings: false };
 }

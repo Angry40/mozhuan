@@ -347,6 +347,9 @@ describe('anchor remapping after a manual edit', () => {
       title: { marker: '第一章', subtitle: '', full: '第一章', toc: '第一章' },
       paragraphs: ['一', '二', '三', '四'],
       imagesRemoved: 0,
+      number: 1,
+      numberUnit: '章',
+      volumeId: null,
       illustrations: [
         {
           illustration: { key: 'k1', mimeType: 'image/png', bytes: TINY_PNG, alt: '' },

@@ -3,6 +3,7 @@ import { ChapterEditor, sameIllustrations } from './components/ChapterEditor';
 import { ChapterList } from './components/ChapterList';
 import { EmptyChapterNotice } from './components/EmptyChapterNotice';
 import { EpubInfoPanel } from './components/EpubInfoPanel';
+import { NumberingPanel } from './components/NumberingPanel';
 import { MetadataPanel } from './components/MetadataPanel';
 import { OptionsPanel } from './components/OptionsPanel';
 import { PreviewPane } from './components/PreviewPane';
@@ -15,6 +16,7 @@ import { buildEpubBytes } from './core/epub/build';
 import { buildBookFromEpub } from './core/epub/import';
 import { parseEpub } from './core/epub/parsers';
 import { buildBook, computeBookStats } from './core/pipeline';
+import { analyzeNumbering, shiftedOverrides } from './core/numbering';
 import { renderPreviewDocument } from './core/rendering';
 import { applyChapterOverrides } from './core/review';
 import {
@@ -24,6 +26,7 @@ import {
   type ChapterOverride,
   type EpubMeta,
   type EpubSource,
+  type NumberingReport,
   type Options,
   type ParseWarning,
   type ParsedBook,
@@ -225,6 +228,7 @@ export default function App() {
     options.title.numbering,
     options.title.cleanNoise,
     options.title.autofillNumber,
+    options.title.numberingScope,
   ]);
 
   const sourceChapters = parsed?.chapters ?? EMPTY_CHAPTERS;
@@ -248,6 +252,13 @@ export default function App() {
       sourceChapters,
     ],
   );
+
+  // 章号体检基于**当前生效**的章节（已应用覆盖、已排除的章节不参与），这样点完
+  // 「全书重排」面板会立刻变成「当前章号连续」，而不是继续展示修复前的清单。
+  const numberingReport = useMemo<NumberingReport | null>(() => {
+    if (!chapters.length) return null;
+    return analyzeNumbering(chapters, options.title.numberingScope);
+  }, [chapters, options.title.numberingScope]);
 
   const stats = useMemo(() => computeBookStats(chapters), [chapters]);
   const keptIllustrationCount = useMemo(
@@ -393,6 +404,8 @@ export default function App() {
       title: string;
       paragraphs: string[];
       illustrations: ChapterIllustration[];
+      number?: number;
+      shift?: 'book' | 'volume' | null;
     }) => {
       if (editingChapterId === null) return;
       const original = sourceChapters.find((chapter) => chapter.id === editingChapterId);
@@ -403,6 +416,13 @@ export default function App() {
         delete next.title;
       } else if (nextTitle) {
         next.title = nextTitle;
+      }
+
+      // 章号：编辑器里显式给出的目标号优先；否则比对原号，相同就不留覆盖。
+      if (payload.number !== undefined && payload.number !== original?.number) {
+        next.number = payload.number;
+      } else if (payload.number !== undefined && payload.number === original?.number) {
+        delete next.number;
       }
 
       if (original && sameParagraphs(original.paragraphs, payload.paragraphs)) {
@@ -422,17 +442,101 @@ export default function App() {
         if (
           next.title === undefined &&
           next.paragraphs === undefined &&
-          next.illustrations === undefined
+          next.illustrations === undefined &&
+          next.number === undefined
         ) {
           delete updated[editingChapterId];
         } else {
           updated[editingChapterId] = next;
         }
+
+        // 「后续章节同步顺延」：以本章为目标号，按差值平移同作用域内的后续章节。
+        if (
+          payload.shift &&
+          payload.number !== undefined &&
+          payload.number !== original?.number
+        ) {
+          const shifted = shiftedOverrides(
+            chapters,
+            editingChapterId,
+            payload.number,
+            payload.shift,
+          );
+          for (const [idText, target] of Object.entries(shifted)) {
+            const id = Number(idText);
+            updated[id] = { ...(updated[id] ?? {}), number: target };
+          }
+        }
         return updated;
       });
       setEditingChapterId(null);
     },
-    [chapterOverrides, editingChapterId, sourceChapters],
+    [chapterOverrides, chapters, editingChapterId, sourceChapters],
+  );
+
+  /** 采纳单条建议：只改一章的章号。 */
+  const handleNumberingApply = useCallback((chapterId: number, number: number) => {
+    setChapterOverrides((previous) => ({
+      ...previous,
+      [chapterId]: { ...(previous[chapterId] ?? {}), number },
+    }));
+  }, []);
+
+  /** 全书重排：按体检建议一次性写入全部章节（含卷号）。 */
+  const handleNumberingApplyAll = useCallback(() => {
+    if (!numberingReport) return;
+    setChapterOverrides((previous) => {
+      const updated = { ...previous };
+      const targets = { ...numberingReport.suggestions, ...numberingReport.volumeSuggestions };
+      for (const chapter of chapters) {
+        const target = targets[chapter.id];
+        if (target === undefined) continue;
+        if (target === chapter.number) {
+          // 已经是目标号：清掉多余的覆盖，保持「恢复原文」可用。
+          if (updated[chapter.id]?.number === undefined) continue;
+          const { number: _drop, ...rest } = updated[chapter.id];
+          if (Object.keys(rest).length === 0) delete updated[chapter.id];
+          else updated[chapter.id] = rest;
+          continue;
+        }
+        updated[chapter.id] = { ...(updated[chapter.id] ?? {}), number: target };
+      }
+      return updated;
+    });
+  }, [chapters, numberingReport]);
+
+  /** 从第一个异常章起顺延：把它改到建议号，其余章节按差值平移。 */
+  const handleNumberingShiftFromFirst = useCallback(() => {
+    if (!numberingReport) return;
+    const first = numberingReport.anomalies.find(
+      (anomaly) => anomaly.expected !== null && anomaly.kind !== 'unit-mismatch',
+    );
+    if (!first || first.expected === null) return;
+    setChapterOverrides((previous) => {
+      const updated = { ...previous };
+      const shifted = shiftedOverrides(chapters, first.chapterId, first.expected!, numberingReport.scope);
+      for (const [idText, target] of Object.entries(shifted)) {
+        updated[Number(idText)] = { ...(updated[Number(idText)] ?? {}), number: target };
+      }
+      return updated;
+    });
+  }, [chapters, numberingReport]);
+
+  /** 只清除编号覆盖，保留标题 / 正文 / 插图的修改。 */
+  const handleNumberingClear = useCallback(() => {
+    setChapterOverrides((previous) => {
+      const updated: Record<number, ChapterOverride> = {};
+      for (const [idText, override] of Object.entries(previous)) {
+        const { number: _drop, ...rest } = override;
+        if (Object.keys(rest).length > 0) updated[Number(idText)] = rest;
+      }
+      return updated;
+    });
+  }, []);
+
+  const hasNumberOverrides = useMemo(
+    () => Object.values(chapterOverrides).some((override) => override.number !== undefined),
+    [chapterOverrides],
   );
 
   const handleResetChapterEdit = useCallback(() => {
@@ -672,6 +776,19 @@ export default function App() {
 
           <StatsBar stats={parsed ? stats : null} />
           <Warnings warnings={visibleWarnings} />
+          {numberingReport && source ? (
+            <NumberingPanel
+              report={numberingReport}
+              chapters={chapters}
+              excludedIds={excludedSet}
+              onLocate={handleLocateChapter}
+              onApply={handleNumberingApply}
+              onApplyAll={handleNumberingApplyAll}
+              onShiftFromFirst={handleNumberingShiftFromFirst}
+              onClear={handleNumberingClear}
+              hasOverrides={hasNumberOverrides}
+            />
+          ) : null}
           <EmptyChapterNotice
             chapters={emptyChapters}
             onLocate={handleLocateChapter}
@@ -711,6 +828,7 @@ export default function App() {
           originalParagraphs={editingOriginal.paragraphs}
           hasOverride={editingHasOverride}
           dropHiddenBlankLines={options.filterBlankLines}
+          shiftScope={numberingReport?.volumeCount ? numberingReport.scope : 'book'}
           onSave={handleSaveChapterEdit}
           onReset={handleResetChapterEdit}
           onClose={handleCloseEditor}

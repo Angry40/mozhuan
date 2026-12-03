@@ -1,6 +1,9 @@
-import type { FormattedTitle, HeadingParts, TitleOptions } from './types';
+import type { FormattedTitle, HeadingParts, NumberStyle, TitleOptions } from './types';
 
 const CN_DIGITS = '零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟';
+const CN_NUMBER = `[${CN_DIGITS}]+`;
+const ARABIC_NUMBER = '[0-9]{1,7}';
+const ANY_NUMBER = `${ARABIC_NUMBER}|${CN_NUMBER}`;
 
 const CN_DIGIT_MAP: Record<string, number> = {
   零: 0,
@@ -43,13 +46,68 @@ const SIMPLE_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '
  * 「卷 / 册 / 部」是分卷级单元，识别为 volume（分卷目录）；「章 / 节 / 回 /
  * 集 / 篇 / 幕」是章节级单元。这样 `第一卷 / 第一册 / 第一部` 会作为分卷单独
  * 识别，而不是被当作普通章节。
+ *
+ * 注意单位两侧都可能出现编号：`第一卷`（编号在前）与 `卷一`（编号在后）。
  */
+const VOLUME_UNITS = '卷册部';
+const CHAPTER_UNITS = '章节回集篇幕';
+
 function isVolumeUnit(unit: string): boolean {
-  return unit === '卷' || unit === '册' || unit === '部';
+  return VOLUME_UNITS.includes(unit);
 }
 
-const CHAPTER_RE = new RegExp(
-  `^(?:(?:正文|VIP|vip)\\s*[·:：\\-—]?\\s*)?第[\\s\\u3000]*([0-9]{1,7}|[${CN_DIGITS}]+)[\\s\\u3000]*([章节回集部篇幕卷册])([\\s\\u3000]*[:：·\\-—、,，.。]?[\\s\\u3000]*)(.*)$`,
+/** 标题两侧常被包上装饰性括号，匹配前成对剥掉（单边不剥）。 */
+const WRAPPED_PAIRS: [string, string][] = [
+  ['【', '】'],
+  ['「', '」'],
+  ['『', '』'],
+  ['〔', '〕'],
+  ['《', '》'],
+  ['（', '）'],
+  ['(', ')'],
+  ['[', ']'],
+];
+
+function stripWrapping(value: string): string {
+  let result = value;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [open, close] of WRAPPED_PAIRS) {
+      if (result.length > open.length + close.length && result.startsWith(open) && result.endsWith(close)) {
+        result = result.slice(open.length, result.length - close.length).trim();
+        changed = true;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * `第X章` 分支：编号在前，宽容 `正文 / VIP` 前缀。`第X卷` 与 `第X章` 共用这条
+ * 分支，单位决定 kind。
+ */
+const DI_HEADING_RE = new RegExp(
+  `^(?:(?:正文|VIP|vip)\\s*[·:：\\-—]?\\s*)?第[\\s\\u3000]*(${ANY_NUMBER})[\\s\\u3000]*([${VOLUME_UNITS}${CHAPTER_UNITS}])` +
+    '([\\s\\u3000]*[:：·\\-—、,，.。]?[\\s\\u3000]*)(.*)$',
+);
+
+/**
+ * `卷一` 分支：编号在后。单位与编号之间允许空白，编号之后必须是分隔符或行尾，
+ * 否则 `卷三的内容很精彩` 这类叙述句会被当成标题。
+ */
+const UNIT_FIRST_HEADING_RE = new RegExp(
+  `^(?:(?:正文|VIP|vip)\\s*[·:：\\-—]?\\s*)?(${[...VOLUME_UNITS].join('|')})[\\s\\u3000]*(${ANY_NUMBER})` +
+    `(?=[\\s\\u3000]|[:：·\\-—、,，.。]|$)([\\s\\u3000]*[:：·\\-—、,，.。]?[\\s\\u3000]*)(.*)$`,
+);
+
+/**
+ * `上卷 / 中册 / 下部` 分支：没有序号，只作分卷边界。同样要求单位后是分隔符或
+ * 行尾，避免 `上卷的内容` 这类正文被识别成标题。
+ */
+const RELATIVE_VOLUME_RE = new RegExp(
+  `^([上中下])[\\s\\u3000]*([${VOLUME_UNITS}])` +
+    `(?=[\\s\\u3000]|[:：·\\-—、,，.。]|$)([\\s\\u3000]*[:：·\\-—、,，.。]?[\\s\\u3000]*)(.*)$`,
 );
 
 /**
@@ -64,6 +122,7 @@ const SPECIAL_RE = new RegExp(
 );
 
 const EN_CHAPTER_RE = /^chapter\s+([0-9]+|[ivxlcdm]+)\b[\s:：.\-—]*(.*)$/i;
+const EN_VOLUME_RE = /^(?:volume|book|part)\s+([0-9]+|[ivxlcdm]+)\b[\s:：.\-—]*(.*)$/i;
 const EN_SPECIAL_RE = /^(prologue|epilogue)(?:[\s:：.\-—]+(.*))?$/i;
 
 const PROMO_SUFFIX =
@@ -196,32 +255,144 @@ function parseNumberToken(token: string): number | null {
   return chineseToNumber(token);
 }
 
+/** 依原始写法推断数字风格，`numbering: 'keep'` 下改写编号时沿用。 */
+function detectNumberStyle(token: string): NumberStyle {
+  if (/^[0-9]+$/.test(token)) return 'arabic';
+  if (/^[ivxlcdm]+$/i.test(token)) return 'roman';
+  return 'chinese';
+}
+
+function romanFromNumber(value: number): string {
+  if (!Number.isFinite(value) || value <= 0 || value >= 4000) return String(value);
+  const table: [number, string][] = [
+    [1000, 'M'],
+    [900, 'CM'],
+    [500, 'D'],
+    [400, 'CD'],
+    [100, 'C'],
+    [90, 'XC'],
+    [50, 'L'],
+    [40, 'XL'],
+    [10, 'X'],
+    [9, 'IX'],
+    [5, 'V'],
+    [4, 'IV'],
+    [1, 'I'],
+  ];
+  let remaining = Math.floor(value);
+  let result = '';
+  for (const [amount, glyph] of table) {
+    while (remaining >= amount) {
+      result += glyph;
+      remaining -= amount;
+    }
+  }
+  return result;
+}
+
+/**
+ * 按指定写法渲染编号数字。`keep` 沿用标题原来的数字风格（阿拉伯 / 中文 / 罗马），
+ * 因此 `第一卷` 重排成 3 时仍是 `第三卷`，而不是突兀的 `第3卷`。
+ */
+export function formatNumberToken(
+  value: number,
+  style: NumberStyle | 'keep',
+  fallback: NumberStyle = 'chinese',
+): string {
+  if (style === 'arabic') return String(value);
+  if (style === 'roman') return romanFromNumber(value);
+  if (style === 'chinese') return numberToChinese(value);
+  if (fallback === 'arabic') return String(value);
+  if (fallback === 'roman') return romanFromNumber(value);
+  return numberToChinese(value);
+}
+
+interface HeadingMatch {
+  kind: 'chapter' | 'volume';
+  form: 'di' | 'unit-first' | 'relative';
+  unit: string;
+  numberText: string;
+  separator: string;
+  body: string;
+  relative?: '上' | '中' | '下';
+}
+
+function matchHeading(line: string): HeadingMatch | null {
+  const di = DI_HEADING_RE.exec(line);
+  if (di) {
+    const unit = di[2];
+    return {
+      kind: isVolumeUnit(unit) ? 'volume' : 'chapter',
+      form: 'di',
+      unit,
+      numberText: di[1],
+      separator: di[3] ?? '',
+      body: di[4] ?? '',
+    };
+  }
+
+  const unitFirst = UNIT_FIRST_HEADING_RE.exec(line);
+  if (unitFirst) {
+    return {
+      kind: 'volume',
+      form: 'unit-first',
+      unit: unitFirst[1],
+      numberText: unitFirst[2],
+      separator: unitFirst[3] ?? '',
+      body: unitFirst[4] ?? '',
+    };
+  }
+
+  const relative = RELATIVE_VOLUME_RE.exec(line);
+  if (relative) {
+    return {
+      kind: 'volume',
+      form: 'relative',
+      unit: relative[2],
+      numberText: '',
+      separator: relative[3] ?? '',
+      body: relative[4] ?? '',
+      relative: relative[1] as '上' | '中' | '下',
+    };
+  }
+
+  return null;
+}
+
 /**
  * Parse a single trimmed line as a chapter heading. Returns null for normal
  * prose. The caller is responsible for the length / punctuation heuristics.
  */
 export function parseHeading(line: string): HeadingParts | null {
-  const normalized = normalizeFullWidthDigits(line.trim());
+  const normalized = stripWrapping(normalizeFullWidthDigits(line.trim()));
   if (!normalized) return null;
 
-  const chapterMatch = CHAPTER_RE.exec(normalized);
-  if (chapterMatch) {
-    const numberText = chapterMatch[1];
-    const unit = chapterMatch[2];
-    const separator = chapterMatch[3];
-    const body = chapterMatch[4] ?? '';
-    const subtitle = cleanSubtitle(body);
-    const numberValue = parseNumberToken(numberText);
+  const heading = matchHeading(normalized);
+  if (heading) {
+    const numberValue = heading.numberText ? parseNumberToken(heading.numberText) : null;
+    // `卷三` 里的 `三` 必须能解析出数；解析失败说明更像正文，直接放弃。
+    if (heading.numberText && numberValue === null) return null;
+
+    const marker =
+      heading.form === 'di'
+        ? `第${heading.numberText}${heading.unit}`
+        : heading.form === 'unit-first'
+          ? `${heading.unit}${heading.numberText}`
+          : `${heading.relative}${heading.unit}`;
+
     return {
       raw: normalized,
-      kind: isVolumeUnit(unit) ? 'volume' : 'chapter',
-      marker: `第${numberText}${unit}`,
-      unit,
-      numberText,
+      kind: heading.kind,
+      marker,
+      unit: heading.unit,
+      numberText: heading.numberText,
       numberValue,
-      subtitle,
-      body: `${separator}${body}`,
+      subtitle: cleanSubtitle(heading.body),
+      body: `${heading.separator}${heading.body}`,
       special: false,
+      form: heading.form,
+      numberStyle: heading.numberText ? detectNumberStyle(heading.numberText) : 'chinese',
+      relative: heading.relative,
     };
   }
 
@@ -236,6 +407,8 @@ export function parseHeading(line: string): HeadingParts | null {
       subtitle: '',
       body: '',
       special: true,
+      form: 'di',
+      numberStyle: 'chinese',
     };
   }
 
@@ -253,6 +426,8 @@ export function parseHeading(line: string): HeadingParts | null {
       subtitle: cleanSubtitle(specialBody),
       body: specialBody,
       special: true,
+      form: 'di',
+      numberStyle: 'chinese',
     };
   }
 
@@ -271,6 +446,29 @@ export function parseHeading(line: string): HeadingParts | null {
         subtitle: cleanSubtitle(englishChapter[2]),
         body: englishChapter[2] ?? '',
         special: false,
+        form: 'di',
+        numberStyle: detectNumberStyle(token),
+      };
+    }
+  }
+
+  const englishVolume = EN_VOLUME_RE.exec(normalized);
+  if (englishVolume) {
+    const token = englishVolume[1];
+    const numberValue = parseNumberToken(token);
+    if (numberValue !== null) {
+      return {
+        raw: normalized,
+        kind: 'volume',
+        marker: `${normalized.split(/\s/)[0]} ${token}`,
+        unit: '',
+        numberText: token,
+        numberValue,
+        subtitle: cleanSubtitle(englishVolume[2]),
+        body: englishVolume[2] ?? '',
+        special: false,
+        form: 'di',
+        numberStyle: detectNumberStyle(token),
       };
     }
   }
@@ -288,6 +486,8 @@ export function parseHeading(line: string): HeadingParts | null {
       subtitle: cleanSubtitle(englishSpecial[2]),
       body: englishSpecial[2] ?? '',
       special: true,
+      form: 'di',
+      numberStyle: 'chinese',
     };
   }
 
@@ -318,13 +518,16 @@ export function cleanTitleText(rawTitle: string, cleanNoise: boolean): string {
 
 /**
  * Build the title that is shown on the page and in the table of contents.
- * `assignedNumber` is used for auto-numbered headings without a number.
+ * `assignedNumber` fills a number for headings that have none (bare titles).
+ * `numberOverride` forcibly re-numbers an existing heading, which is what the
+ * numbering review panel and the chapter editor use.
  */
 export function formatTitle(
   rawTitle: string,
   parts: HeadingParts | null,
   options: TitleOptions,
   assignedNumber?: number,
+  numberOverride?: number,
 ): FormattedTitle {
   const cleaned = cleanTitleText(rawTitle, options.cleanNoise) || rawTitle.trim();
 
@@ -346,25 +549,30 @@ export function formatTitle(
   }
 
   let marker = parts.marker;
-  let subtitle = parts.subtitle;
+  const subtitle = parts.subtitle;
 
-  if (parts.kind === 'english') {
-    marker = parts.marker;
-  } else if (!parts.special && (parts.numberValue !== null || assignedNumber !== undefined)) {
-    const n = parts.numberValue ?? assignedNumber;
-    if (n !== undefined) {
+  if (parts.kind === 'english' || (parts.kind === 'volume' && !parts.unit)) {
+    // 英文标题（`Chapter 12` / `Volume 3`）没有中文单位，重排时只换数字。
+    const token = numberOverride ?? parts.numberValue;
+    marker = token !== null && token !== undefined ? parts.marker.replace(/[\w]+$/, String(token)) : parts.marker;
+  } else if (!parts.special && parts.form !== 'relative') {
+    const n = numberOverride ?? parts.numberValue ?? assignedNumber;
+    if (n !== undefined && n !== null) {
       const unit = parts.unit || '章';
+      // `keep` 且没有显式改写时，原样保留作者写的数字（含全角、异体字）。
+      const unchanged =
+        numberOverride === undefined && parts.numberValue !== null;
       let numberText: string;
       if (options.numbering === 'arabic') {
         numberText = String(n);
       } else if (options.numbering === 'chinese') {
         numberText = numberToChinese(n);
-      } else if (parts.numberValue !== null) {
+      } else if (unchanged) {
         numberText = parts.numberText;
       } else {
-        numberText = numberToChinese(n);
+        numberText = formatNumberToken(n, 'keep', parts.numberStyle);
       }
-      marker = `第${numberText}${unit}`;
+      marker = parts.form === 'unit-first' ? `${unit}${numberText}` : `第${numberText}${unit}`;
     }
   }
 

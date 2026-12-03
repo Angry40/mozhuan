@@ -127,6 +127,20 @@ function firstByLocalName(root: XmlDocument | XmlElement, name: string): XmlElem
   return byLocalName(root, name)[0] ?? null;
 }
 
+/** 只取直接子元素（不递归），目录嵌套必须按层遍历，不能用 byLocalName 拍平。 */
+function directChildrenByLocalName(root: XmlNode, name: string): XmlElement[] {
+  const lower = name.toLowerCase();
+  const result: XmlElement[] = [];
+  const children = root.childNodes;
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index];
+    if (child.nodeType !== 1) continue;
+    const element = child as XmlElement;
+    if (localName(element) === lower) result.push(element);
+  }
+  return result;
+}
+
 function textOf(element: XmlElement | null): string {
   return normalizeText(element?.textContent ?? '');
 }
@@ -354,17 +368,45 @@ function parseNav(zip: JSZip, navItem: EpubManifestItem): Promise<EpubNavigation
       navElements.find((element) => getEpubType(element).includes('toc')) ?? navElements[0] ?? null;
     if (!toc) return [];
 
+    // 逐层遍历 <ol>，记下每一项的层级与「是否还有子项」：嵌套目录里的父级
+    // 通常就是卷，后面的章节识别依赖这个信息，不能像以前那样直接拍平。
     const items: EpubNavigation[] = [];
-    for (const anchor of byLocalName(toc, 'a')) {
-      const href = getAttribute(anchor, 'href');
-      const title = normalizeText(readableText(anchor));
-      const resolved = resolveHref(navItem.href, href);
-      if (!resolved || !title) continue;
-      items.push({
-        id: `nav-${items.length + 1}`,
-        title,
-        href: resolved,
-      });
+    const walk = (list: XmlElement | null, depth: number) => {
+      if (!list) return;
+      for (const item of directChildrenByLocalName(list, 'li')) {
+        const anchor = firstByLocalName(item, 'a');
+        const nested = directChildrenByLocalName(item, 'ol')[0] ?? null;
+        const title = anchor ? normalizeText(readableText(anchor)) : '';
+        const href = getAttribute(anchor, 'href');
+        const resolved = resolveHref(navItem.href, href);
+        if (resolved && title) {
+          items.push({
+            id: `nav-${items.length + 1}`,
+            title,
+            href: resolved,
+            depth,
+            hasChildren: nested !== null,
+          });
+        }
+        walk(nested, depth + 1);
+      }
+    };
+    walk(directChildrenByLocalName(toc, 'ol')[0] ?? null, 0);
+    // 兜底：目录结构不规范（没有 <ol>）时仍按文档顺序读锚点。
+    if (items.length === 0) {
+      for (const anchor of byLocalName(toc, 'a')) {
+        const href = getAttribute(anchor, 'href');
+        const title = normalizeText(readableText(anchor));
+        const resolved = resolveHref(navItem.href, href);
+        if (!resolved || !title) continue;
+        items.push({
+          id: `nav-${items.length + 1}`,
+          title,
+          href: resolved,
+          depth: 0,
+          hasChildren: false,
+        });
+      }
     }
     return items;
   })();
@@ -377,6 +419,7 @@ function parseNcx(zip: JSZip, ncxItem: EpubManifestItem | undefined): Promise<Ep
     if (!text) return [];
     const document = parseXml(text);
     const items: EpubNavigation[] = [];
+    // navPoint 在 NCX 里天然是嵌套结构，父级的子 navPoint 数量决定它是不是卷。
     for (const point of byLocalName(document, 'navPoint')) {
       const labelElement = firstByLocalName(point, 'text');
       const contentElement = firstByLocalName(point, 'content');
@@ -384,7 +427,22 @@ function parseNcx(zip: JSZip, ncxItem: EpubManifestItem | undefined): Promise<Ep
       const src = getAttribute(contentElement ?? null, 'src');
       const resolved = resolveHref(ncxItem.href, src);
       if (!resolved || !title) continue;
-      items.push({ id: `ncx-${items.length + 1}`, title, href: resolved });
+
+      let depth = 0;
+      let ancestor = point.parentNode;
+      while (ancestor && ancestor.nodeType === 1) {
+        if (localName(ancestor as XmlElement) === 'navpoint') depth += 1;
+        ancestor = ancestor.parentNode;
+      }
+      const childPoints = directChildrenByLocalName(point, 'navPoint');
+
+      items.push({
+        id: `ncx-${items.length + 1}`,
+        title,
+        href: resolved,
+        depth,
+        hasChildren: childPoints.length > 0,
+      });
     }
     return items;
   })();
@@ -850,11 +908,18 @@ async function extractFonts(
   return fonts;
 }
 
+/**
+ * 判定 EPUB 章节类型。`fallback === 'volume'` 表示目录里这一项有子项，是卷级
+ * 父条目；这种情况即使标题本身写得不像卷（例如只有「第一编」或干脆是书名），
+ * 也按卷处理。标题能解析时以标题为准，识别不出结构再退回 fallback。
+ */
 function chapterKind(title: string, fallback: EpubChapterKind): EpubChapterKind {
   const parts = parseHeading(title);
   if (!parts) return fallback;
   if (parts.kind === 'volume') return 'volume';
   if (parts.special) return 'special';
+  // 目录层级说它是卷，但标题是普通章名：仍按卷处理，避免卷内章节被拍平。
+  if (fallback === 'volume' && parts.kind === 'chapter') return 'volume';
   return 'chapter';
 }
 
@@ -900,8 +965,12 @@ export async function parseEpub(buffer: ArrayBuffer, fileName: string): Promise<
   );
 
   const navTitleMap = new Map<string, string>();
+  // 父级目录项（有子项的卷）常常没有独立正文文件，或与子项共用文件；
+  // 这里同时记下「该文件在目录里是不是卷」，供章节 kind 判定使用。
+  const navVolumeHrefs = new Set<string>();
   for (const item of navigation.items) {
     if (!navTitleMap.has(item.href)) navTitleMap.set(item.href, item.title);
+    if (item.hasChildren && item.href) navVolumeHrefs.add(item.href);
   }
 
   let documents = opf.spine.filter(
@@ -996,7 +1065,7 @@ export async function parseEpub(buffer: ArrayBuffer, fileName: string): Promise<
       href: documentItem.href,
       title: normalizedTitle,
       paragraphs: extracted.paragraphs,
-      kind: chapterKind(normalizedTitle, 'chapter'),
+      kind: chapterKind(normalizedTitle, navVolumeHrefs.has(documentItem.href) ? 'volume' : 'chapter'),
       imageCount: extracted.images,
       illustrations,
     });

@@ -9,6 +9,17 @@ export interface DecodeResult {
 
 export type HeadingKind = 'chapter' | 'volume' | 'special' | 'english';
 
+/**
+ * 标题的书写形态，决定编号被改写时能否安全重建 marker：
+ *  - `di`：`第X章`（含 `Chapter N`），编号在单位之前；
+ *  - `unit-first`：`卷一`、`卷三·归途`，单位在编号之前；
+ *  - `relative`：`上卷`、`中册`、`下部`，没有可计数的序号。
+ */
+export type HeadingForm = 'di' | 'unit-first' | 'relative';
+
+/** 原始编号的数字写法，`numbering: 'keep'` 下改写编号时沿用。 */
+export type NumberStyle = 'arabic' | 'chinese' | 'roman';
+
 export interface HeadingParts {
   raw: string;
   kind: HeadingKind;
@@ -24,6 +35,10 @@ export interface HeadingParts {
    */
   body: string;
   special: boolean;
+  form: HeadingForm;
+  numberStyle: NumberStyle;
+  /** `上卷 / 中册 / 下部` 这类相对卷：只作卷边界，不参与序号重排。 */
+  relative?: '上' | '中' | '下';
 }
 
 export type RawChapterKind = 'chapter' | 'volume' | 'special' | 'preamble' | 'fallback';
@@ -33,11 +48,23 @@ export interface RawChapter {
   rawTitle: string;
   lines: string[];
   kind: RawChapterKind;
+  /**
+   * 解析期就确定的标题结构，供 pipeline 直接复用。早期在这里解析一次可以避免
+   * 后续用清洗过的标题再解析一次，导致识别层与展示层对「这是不是标题」判断
+   * 不一致（例如推广语清洗后单位发生变化）。
+   */
+  parts: HeadingParts | null;
 }
 
 export type TitlePreset = 'plain' | 'classic' | 'elegant' | 'modern' | 'inline';
 export type NumberFormat = 'keep' | 'arabic' | 'chinese';
 export type DividerStyle = 'none' | 'line' | 'ornament';
+
+/**
+ * 章号计数作用域。`auto` 会在「全书连续」与「每卷重置」之间比较异常数，
+ * 取更少的一种；判定结果见 `NumberingReport.scope`。
+ */
+export type VolumeScope = 'auto' | 'book' | 'volume';
 
 export interface TitleOptions {
   enabled: boolean;
@@ -46,6 +73,7 @@ export interface TitleOptions {
   divider: DividerStyle;
   cleanNoise: boolean;
   autofillNumber: boolean;
+  numberingScope: VolumeScope;
 }
 
 export interface IndentOptions {
@@ -120,6 +148,12 @@ export interface Chapter {
   imagesRemoved: number;
   /** Empty when the image switch removed them or the source had no pictures. */
   illustrations: ChapterIllustration[];
+  /** 有效章号：只有可计数章节（章 / 分节兜底）才有，卷与特殊章为 null。 */
+  number: number | null;
+  /** 章号单位（章 / 回 / 节 …）；特殊章为空串。 */
+  numberUnit: string;
+  /** 所属分卷的 chapterId；卷自身与首个卷之前的内容为 null。 */
+  volumeId: number | null;
 }
 
 export interface ChapterOverride {
@@ -127,6 +161,46 @@ export interface ChapterOverride {
   paragraphs?: string[];
   /** 编辑器给出的最终有序插图列表（锚点已按保存时段落数 clamp）。 */
   illustrations?: ChapterIllustration[];
+  /** 章号覆盖（绝对目标值）；与 `title` 并存时以它为准改写编号部分。 */
+  number?: number;
+}
+
+/** 章号异常种类。`unit-mismatch` 只提示，不参与自动修复。 */
+export type NumberingAnomalyKind =
+  | 'duplicate'
+  | 'regress'
+  | 'gap'
+  | 'missing'
+  | 'unit-mismatch'
+  | 'volume-duplicate'
+  | 'volume-regress';
+
+export interface NumberingAnomaly {
+  chapterId: number;
+  /** 章节在全书中的展示位置（0 基），用于面板排序与定位。 */
+  index: number;
+  kind: NumberingAnomalyKind;
+  actual: number | null;
+  expected: number | null;
+  unit: string;
+  /** 展示用标题。 */
+  label: string;
+}
+
+export interface NumberingReport {
+  /** 用户请求的作用域（`auto` 表示自动判定）。 */
+  requested: VolumeScope;
+  /** 实际采用的作用域。 */
+  scope: 'book' | 'volume';
+  /** 参与计数的章节数。 */
+  countable: number;
+  /** 分卷数。 */
+  volumeCount: number;
+  anomalies: NumberingAnomaly[];
+  /** chapterId → 「全书重排 / 本卷重排」建议的章号。 */
+  suggestions: Record<number, number>;
+  /** 带序号的卷 chapterId → 建议卷号（相对卷如 `上卷` 不在其中）。 */
+  volumeSuggestions: Record<number, number>;
 }
 
 export interface ImageRemoval {
@@ -138,6 +212,7 @@ export interface ImageRemoval {
 
 export interface BookStats {
   chapters: number;
+  volumes: number;
   characters: number;
   paragraphs: number;
   imagesRemoved: number;
@@ -163,6 +238,7 @@ export interface ParseWarning {
     | 'empty-chapter'
     | 'encoding-fallback'
     | 'large-file'
+    | 'numbering'
     | 'epub-import';
   message: string;
 }
@@ -174,6 +250,8 @@ export interface ParsedBook {
   imageRemovals: ImageRemoval[];
   /** EPUB 源里提取的嵌入字体；TXT 恒为空数组。按「字体精简」开关取舍。 */
   fonts: EpubFont[];
+  /** 章号体检结果：作用域判定、异常清单与建议编号。 */
+  numbering: NumberingReport;
 }
 
 export type BookLanguage = 'zh-CN' | 'zh-TW' | 'en';
@@ -216,6 +294,10 @@ export interface EpubNavigation {
   id: string;
   title: string;
   href: string;
+  /** 目录层级，0 为顶层。用于识别「父级是卷」的嵌套目录。 */
+  depth: number;
+  /** 该目录项是否有子项；有子项的父级通常就是卷。 */
+  hasChildren: boolean;
 }
 
 export type EpubChapterKind = 'chapter' | 'volume' | 'special';
@@ -262,6 +344,7 @@ export const DEFAULT_OPTIONS: Options = {
     divider: 'line',
     cleanNoise: true,
     autofillNumber: true,
+    numberingScope: 'auto',
   },
   fallbackSplit: 'single',
 };

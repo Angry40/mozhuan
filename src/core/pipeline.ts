@@ -1,10 +1,12 @@
 import { buildParagraphs } from './paragraphs';
 import { splitRawChapters } from './chapters';
 import { stripImages } from './images';
+import { analyzeNumbering } from './numbering';
 import { cleanTitleText, formatTitle, normalizeFullWidthDigits, parseHeading } from './titles';
 import type {
   BookStats,
   Chapter,
+  HeadingParts,
   ImageRemoval,
   Options,
   ParseWarning,
@@ -15,13 +17,19 @@ export function computeBookStats(chapters: Chapter[]): BookStats {
   let characters = 0;
   let paragraphs = 0;
   let imagesRemoved = 0;
+  let volumes = 0;
   for (const chapter of chapters) {
+    if (chapter.kind === 'volume') {
+      volumes += 1;
+      continue;
+    }
     paragraphs += chapter.paragraphs.length;
     imagesRemoved += chapter.imagesRemoved;
     characters += chapter.paragraphs.join('').replace(/\s/g, '').length;
   }
   return {
-    chapters: chapters.length,
+    chapters: chapters.filter((chapter) => chapter.kind !== 'volume').length,
+    volumes,
     characters,
     paragraphs,
     imagesRemoved,
@@ -30,9 +38,40 @@ export function computeBookStats(chapters: Chapter[]): BookStats {
 }
 
 /**
- * Turn normalized source text into the renderable book model. Raw chapter data
- * is re-derived on every call, so toggling options never mutates the source.
+ * 章节标题结构。
+ *
+ * 标题识别阶段已经把**原始标题**解析好（含 `第X篇` 被提升为卷这类结构调整），
+ * 那部分的结构不能在后面重算，否则提升结果会被丢掉。但推广语清洗会改变副标题
+ * （`第四章 灯下故人（求月票）` → `第四章 灯下故人`），所以用清洗后的标题再解析
+ * 一次以拿到干净的 subtitle，解析不出结构时才退回解析期结果。
  */
+function resolveParts(rawTitle: string, cleanRaw: string, cached: HeadingParts | null): HeadingParts | null {
+  const reparsed = parseHeading(normalizeFullWidthDigits(cleanRaw));
+  if (cached) {
+    if (cached.kind === 'volume') {
+      // 结构被提升过：保留 kind 与 form，只取清洗后的副标题。
+      if (reparsed && reparsed.form === cached.form) {
+        return {
+          ...cached,
+          subtitle: reparsed.subtitle,
+          body: reparsed.body,
+          marker: reparsed.marker,
+        };
+      }
+      return cached;
+    }
+    if (reparsed) return reparsed;
+    return cached;
+  }
+  return reparsed ?? parseHeading(normalizeFullWidthDigits(rawTitle));
+}
+
+/** 章号单位：卷 / 章 / 回 …；无编号时给「章」。 */
+function unitOf(parts: HeadingParts | null): string {
+  if (!parts) return '章';
+  return parts.unit || (parts.kind === 'volume' ? '卷' : '章');
+}
+
 export function buildBook(text: string, options: Options): ParsedBook {
   const {
     chapters: rawChapters,
@@ -43,26 +82,29 @@ export function buildBook(text: string, options: Options): ParsedBook {
   const chapters: Chapter[] = [];
   const imageRemovals: ImageRemoval[] = [];
   const warnings: ParseWarning[] = [];
-  let autoNumber = 0;
+
+  // 邻接锚定的自动补号：没有编号的标题取「上一个可计数章号 + 1」，
+  // 每卷重置时回到 1。旧实现用一个全书自增计数器，与原文里的章号会撞车。
+  let lastNumber: number | null = null;
+  // 当前所在的卷：卷标题自身为 null，其后的章节都挂在最近这一卷下。
+  let currentVolumeId: number | null = null;
 
   for (const raw of rawChapters) {
     const titleStrip = stripImages(raw.rawTitle, options.removeImages);
     let cleanRaw = cleanTitleText(titleStrip.text, options.title.cleanNoise);
     if (!cleanRaw) cleanRaw = raw.rawTitle.trim();
 
-    const parts =
-      parseHeading(normalizeFullWidthDigits(cleanRaw)) ??
-      parseHeading(normalizeFullWidthDigits(raw.rawTitle));
+    const parts = resolveParts(raw.rawTitle, cleanRaw, raw.parts);
+    const unit = unitOf(parts);
+    const countable = raw.kind === 'chapter' || raw.kind === 'fallback';
+    const declared = parts && !parts.special ? parts.numberValue : null;
+
+    if (raw.kind === 'volume') lastNumber = null;
 
     let assignedNumber: number | undefined;
-    if (
-      options.title.autofillNumber &&
-      (raw.kind === 'chapter' || raw.kind === 'volume') &&
-      (!parts ||
-        (parts.numberValue === null && !parts.special && parts.kind !== 'english'))
-    ) {
-      autoNumber += 1;
-      assignedNumber = autoNumber;
+    const needsNumber = options.title.autofillNumber && countable && declared === null;
+    if (needsNumber) {
+      assignedNumber = (lastNumber ?? 0) + 1;
     }
 
     const title = formatTitle(cleanRaw, parts, options.title, assignedNumber);
@@ -71,6 +113,11 @@ export function buildBook(text: string, options: Options): ParsedBook {
       dropHiddenBlankLines: options.filterBlankLines,
     });
     const imagesRemoved = titleStrip.count + bodyStrip.count;
+
+    // 卷也保留自己的卷号（`上卷 / 下卷` 这类相对卷为 null），供卷号体检使用。
+    const number: number | null =
+      raw.kind === 'volume' ? declared : countable ? (declared ?? assignedNumber ?? null) : null;
+    if (number !== null && raw.kind !== 'volume') lastNumber = number;
 
     const chapter: Chapter = {
       id: raw.id,
@@ -83,8 +130,17 @@ export function buildBook(text: string, options: Options): ParsedBook {
       // A plain TXT carries no image payload: switching image cleanup off
       // simply keeps the original markers as text.
       illustrations: [],
+      number,
+      numberUnit: unit,
+      volumeId: raw.kind === 'volume' ? null : currentVolumeId,
     };
     chapters.push(chapter);
+
+    // 卷标题自身开启新卷，其后的章节挂到它下面。
+    if (raw.kind === 'volume') {
+      currentVolumeId = raw.id;
+      chapter.volumeId = null;
+    }
 
     const chapterLabel = title.full || cleanRaw || `第${chapters.length}章`;
     for (const snippet of [...titleStrip.snippets, ...bodyStrip.snippets]) {
@@ -113,6 +169,15 @@ export function buildBook(text: string, options: Options): ParsedBook {
     });
   }
 
+  const numbering = analyzeNumbering(chapters, options.title.numberingScope);
+  if (numbering.anomalies.length > 0) {
+    const scopeLabel = numbering.scope === 'volume' ? '每卷重置' : '全书连续';
+    warnings.push({
+      code: 'numbering',
+      message: `检测到 ${numbering.anomalies.length} 处章号异常（按${scopeLabel}计数）。可在“章号审校”里查看并一键修正，不会改动源文件。`,
+    });
+  }
+
   const stats = computeBookStats(chapters);
   if (stats.characters === 0) {
     warnings.push({
@@ -127,5 +192,6 @@ export function buildBook(text: string, options: Options): ParsedBook {
     warnings,
     stats,
     fonts: [],
+    numbering,
   };
 }
