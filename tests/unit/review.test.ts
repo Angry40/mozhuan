@@ -144,3 +144,43 @@ describe('applyChapterOverrides', () => {
     expect(chapters[0].illustrations[0].afterParagraph).toBe(-1);
   });
 });
+
+describe('applyChapterOverrides numbering', () => {
+  it('applies an explicit chapter number override', () => {
+    const book = buildBook(text, options());
+    const chapters = applyChapterOverrides(book.chapters, { 0: { number: 12 } }, options());
+    expect(chapters[0].title.marker).toBe('第十二章');
+    expect(chapters[0].title.toc).toBe('第十二章 初入江湖');
+    expect(chapters[0].number).toBe(12);
+  });
+
+  it('lets the number override win over digits typed into the title', () => {
+    const book = buildBook(text, options());
+    const chapters = applyChapterOverrides(
+      book.chapters,
+      { 0: { title: '第九章 改名', number: 4 } },
+      options(),
+    );
+    expect(chapters[0].title.marker).toBe('第四章');
+    expect(chapters[0].number).toBe(4);
+  });
+
+  it('autofills from the chapter number rather than the list position', () => {
+    const book = buildBook(text, options());
+    // 列表位置为 2 时旧实现会写成「第三章」；这里应沿用第二章之后的位置语义，
+    // 也就是本章原号 2 保持不变。
+    const chapters = applyChapterOverrides(book.chapters, { 1: { title: '风再起' } }, options());
+    expect(chapters[1].title.marker).toBe('第二章');
+  });
+
+  it('keeps a volume edit as a volume', () => {
+    const volumeBook = buildBook(`第一卷 山雨\n\n第一章 甲\n\n正文。`, options());
+    const chapters = applyChapterOverrides(
+      volumeBook.chapters,
+      { 0: { title: '第二卷 风停' } },
+      options(),
+    );
+    expect(chapters[0].kind).toBe('volume');
+    expect(chapters[0].title.marker).toBe('第二卷');
+  });
+});

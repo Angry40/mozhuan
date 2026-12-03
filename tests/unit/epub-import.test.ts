@@ -265,3 +265,67 @@ describe('EPUB navigation fallbacks', () => {
     expect(source.warnings.some((warning) => warning.code === 'epub-import')).toBe(true);
   });
 });
+
+describe('buildBookFromEpub numbering', () => {
+  function sourceWith(titles: string[]): EpubSource {
+    return {
+      mode: 'epub',
+      fileName: 'numbering.epub',
+      buffer: new ArrayBuffer(0),
+      metadata: {
+        title: '编号样本',
+        author: '',
+        language: 'zh-CN',
+        identifier: 'urn:uuid:00000000-0000-4000-8000-000000000001',
+        modified: '2024-01-01T00:00:00Z',
+      },
+      chapters: titles.map((title, index) => ({
+        id: index,
+        href: `text/chapter-${index + 1}.xhtml`,
+        title,
+        paragraphs: ['正文。'],
+        kind: /^第.+[卷册部]/u.test(title) ? ('volume' as const) : ('chapter' as const),
+        imageCount: 0,
+        illustrations: [],
+      })),
+      manifest: [],
+      navigation: [],
+      navigationSource: 'spine',
+      cover: null,
+      warnings: [],
+      totalChapters: titles.length,
+      totalCharacters: 0,
+      totalParagraphs: 0,
+      fonts: [],
+    };
+  }
+
+  it('anchors a missing number to the previous chapter', () => {
+    const book = buildBookFromEpub(sourceWith(['第一章 甲', '风再起', '第三章 丙']), cloneOptions());
+    expect(book.chapters.map((chapter) => chapter.title.marker)).toEqual([
+      '第一章',
+      '第二章',
+      '第三章',
+    ]);
+  });
+
+  it('resets the anchor at each volume', () => {
+    const book = buildBookFromEpub(
+      sourceWith(['第一卷 上', '第一章 甲', '风再起', '第二卷 下', '第一章 乙']),
+      cloneOptions(),
+    );
+    expect(book.chapters.map((chapter) => chapter.title.marker)).toEqual([
+      '第一卷',
+      '第一章',
+      '第二章',
+      '第二卷',
+      '第一章',
+    ]);
+  });
+
+  it('reports numbering anomalies', () => {
+    const book = buildBookFromEpub(sourceWith(['第一章 甲', '第三章 丙', '第二章 乙']), cloneOptions());
+    expect(book.numbering.anomalies.length).toBeGreaterThan(0);
+    expect(book.warnings.some((warning) => warning.code === 'numbering')).toBe(true);
+  });
+});

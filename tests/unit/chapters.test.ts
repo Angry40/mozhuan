@@ -276,3 +276,117 @@ The wind rose.`;
     expect(result.hasHeadings).toBe(false);
   });
 });
+
+describe('splitRawChapters volume structure', () => {
+  it('records volume ids for chapters under each volume', () => {
+    const text = `第一卷 山雨
+
+第一章 初入
+
+正文。
+
+第二章 风起
+
+正文。
+
+第二卷 风停
+
+第一章 归途
+
+正文。`;
+
+    const result = splitRawChapters(text);
+    const volumes = result.chapters.filter((chapter) => chapter.kind === 'volume');
+    expect(volumes.map((chapter) => chapter.rawTitle)).toEqual(['第一卷 山雨', '第二卷 风停']);
+    expect(result.chapters.map((chapter) => chapter.parts?.kind)).toEqual([
+      'volume',
+      'chapter',
+      'chapter',
+      'volume',
+      'chapter',
+    ]);
+  });
+
+  it('recognizes 卷一 as a volume heading', () => {
+    const text = `卷一 山雨
+
+第一章 初入
+
+正文。`;
+
+    const result = splitRawChapters(text);
+    expect(result.chapters[0].kind).toBe('volume');
+    expect(result.chapters[0].rawTitle).toBe('卷一 山雨');
+  });
+
+  it('promotes 篇 to volume when chapter numbers restart', () => {
+    const text = `第一篇 风起
+
+第一章 初入
+
+正文。
+
+第二章 相争
+
+正文。
+
+第二篇 云涌
+
+第一章 再入
+
+正文。`;
+
+    const result = splitRawChapters(text);
+    expect(result.chapters.map((chapter) => chapter.kind)).toEqual([
+      'volume',
+      'chapter',
+      'chapter',
+      'volume',
+      'chapter',
+    ]);
+  });
+
+  it('keeps 篇 as a chapter when numbering never restarts', () => {
+    const text = `第一篇 风起
+
+第一章 初入
+
+正文。
+
+第二章 相争
+
+正文。
+
+第二篇 云涌
+
+第三章 再入
+
+正文。`;
+
+    const result = splitRawChapters(text);
+    expect(result.chapters.map((chapter) => chapter.kind)).toEqual([
+      'chapter',
+      'chapter',
+      'chapter',
+      'chapter',
+      'chapter',
+    ]);
+  });
+
+  it('does not promote a single 篇 heading', () => {
+    const text = `第一篇 风起
+
+第一章 初入
+
+正文。
+
+第二篇 云涌
+
+第一章 再入
+
+正文。`;
+    // 两个篇标题才满足条件；这里改成只有一个「篇」，其余是章。
+    const single = splitRawChapters(text.replace('第二篇 云涌', '第三章 云涌'));
+    expect(single.chapters.every((chapter) => chapter.kind !== 'volume')).toBe(true);
+  });
+});

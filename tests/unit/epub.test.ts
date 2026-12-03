@@ -207,3 +207,30 @@ describe('buildEpubBytes', () => {
     ).rejects.toThrow();
   });
 });
+
+describe('volume chapters in EPUB output', () => {
+  it('keeps a flat nav while styling volume entries', async () => {
+    const text = `第一卷 山雨
+
+第一章 初入
+
+正文。
+
+第二卷 风停
+
+第一章 归途
+
+正文。`;
+    const { book, zip } = await makeEpub(cloneOptions(), text);
+    const nav = parseXml((await zip.file('OEBPS/nav.xhtml')!.async('string')) ?? '', 'nav');
+    const links = Array.from(nav.getElementsByTagName('a'));
+    // 目录保持平铺：一卷一章也各自成项，数量与章节总数一致。
+    expect(links).toHaveLength(book.chapters.length);
+
+    const ncx = parseXml((await zip.file('OEBPS/toc.ncx')!.async('string')) ?? '', 'ncx');
+    expect(ncx.getElementsByTagName('navPoint')).toHaveLength(book.chapters.length);
+
+    const volumePage = (await zip.file('OEBPS/text/chapter-0001.xhtml')!.async('string')) ?? '';
+    expect(volumePage).toContain('class="chapter is-volume"');
+  });
+});

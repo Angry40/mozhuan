@@ -16,6 +16,7 @@ function optionsWith(overrides: Partial<TitleOptions> = {}): TitleOptions {
     divider: 'line',
     cleanNoise: true,
     autofillNumber: true,
+    numberingScope: 'auto',
     ...overrides,
   };
 }
@@ -213,5 +214,90 @@ describe('formatTitle', () => {
     const result = formatTitle('第一章 初入江湖', parseHeading('第一章 初入江湖'), optionsWith({ enabled: false }));
     expect(result.full).toBe('第一章 初入江湖');
     expect(result.marker).toBe('');
+  });
+});
+
+describe('parseHeading volume forms', () => {
+  it('parses unit-first volume headings', () => {
+    expect(parseHeading('卷一 山雨')).toMatchObject({
+      kind: 'volume',
+      form: 'unit-first',
+      unit: '卷',
+      marker: '卷一',
+      numberValue: 1,
+      subtitle: '山雨',
+    });
+    expect(parseHeading('卷三·归途')?.marker).toBe('卷三');
+    expect(parseHeading('卷三·归途')?.subtitle).toBe('归途');
+    expect(parseHeading('卷 3 归途')?.numberStyle).toBe('arabic');
+  });
+
+  it('parses relative volume headings', () => {
+    expect(parseHeading('上部 风云')).toMatchObject({
+      kind: 'volume',
+      form: 'relative',
+      relative: '上',
+      numberValue: null,
+      unit: '部',
+    });
+    expect(parseHeading('上卷 山雨')?.marker).toBe('上卷');
+    expect(parseHeading('下卷·终局')?.subtitle).toBe('终局');
+    expect(parseHeading('中册')?.relative).toBe('中');
+  });
+
+  it('strips decorative wrapping', () => {
+    expect(parseHeading('【第一卷 山雨】')?.kind).toBe('volume');
+    expect(parseHeading('「第二部」')?.marker).toBe('第二部');
+    expect(parseHeading('(上卷)')?.marker).toBe('上卷');
+  });
+
+  it('rejects prose that starts with a volume unit', () => {
+    expect(parseHeading('卷三的内容很精彩，他读了一夜。')).toBeNull();
+    expect(parseHeading('上卷的内容')).toBeNull();
+    expect(parseHeading('卷入了这场风波')).toBeNull();
+  });
+
+  it('parses English volume headings', () => {
+    expect(parseHeading('Volume 2: Rain')).toMatchObject({
+      kind: 'volume',
+      numberValue: 2,
+      subtitle: 'Rain',
+    });
+    expect(parseHeading('Book IV')?.numberValue).toBe(4);
+  });
+});
+
+describe('formatTitle volume numbering', () => {
+  const opts = optionsWith();
+
+  it('keeps the original numeral style when renumbering', () => {
+    expect(formatTitle('卷三·归途', parseHeading('卷三·归途'), opts, undefined, 5).marker).toBe(
+      '卷五',
+    );
+    expect(
+      formatTitle('卷三·归途', parseHeading('卷三·归途'), optionsWith({ numbering: 'arabic' }), undefined, 5)
+        .marker,
+    ).toBe('卷5');
+  });
+
+  it('preserves the 第X unit when renumbering chapters', () => {
+    expect(formatTitle('第三章 风起', parseHeading('第三章 风起'), opts, undefined, 7).marker).toBe(
+      '第七章',
+    );
+  });
+
+  it('renumbers English headings without touching the prefix', () => {
+    expect(formatTitle('Chapter 3: X', parseHeading('Chapter 3: X'), opts, undefined, 9).marker).toBe(
+      'Chapter 9',
+    );
+    expect(formatTitle('Volume 2: X', parseHeading('Volume 2: X'), opts, undefined, 9).marker).toBe(
+      'Volume 9',
+    );
+  });
+
+  it('never renumbers a relative volume', () => {
+    const result = formatTitle('上卷 山雨', parseHeading('上卷 山雨'), opts, undefined, 9);
+    expect(result.marker).toBe('上卷');
+    expect(result.toc).toBe('上卷 山雨');
   });
 });

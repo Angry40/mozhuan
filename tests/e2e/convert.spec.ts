@@ -652,3 +652,106 @@ test('filters hidden blank lines and applies the toggle to preview and export', 
   expect(chapter).not.toContain('\u2800');
   expect(chapter.match(/<p class="body">/g) ?? []).toHaveLength(2);
 });
+
+test('reviews and repairs scrambled chapter numbers', async ({ page }) => {
+  const scrambled = `第一章 甲
+
+正文一。
+
+第三章 丙
+
+正文三。
+
+第二章 乙
+
+正文二。`;
+
+  await page.goto('/');
+  await page.getByTestId('file-input').setInputFiles({
+    name: '章号错乱.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(scrambled, 'utf8'),
+  });
+
+  await expect(page.getByTestId('chapter-count')).toHaveText('3');
+  const panel = page.getByTestId('numbering-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('检测到');
+  await expect(panel.getByTestId('numbering-1')).toBeVisible();
+
+  const frame = page.frameLocator('#preview-frame');
+  await expect(frame.locator('.chapter-number')).toHaveText('第一章');
+
+  await panel.getByTestId('numbering-reflow-all').click();
+  await expect(panel).toContainText('当前章号连续');
+
+  await page.getByTestId('chapter-select').selectOption('1');
+  await expect(frame.locator('.chapter-number')).toHaveText('第二章');
+  await expect(frame.locator('.chapter-title')).toHaveText('丙');
+
+  await panel.getByTestId('numbering-clear').click();
+  await expect(panel).toContainText('检测到');
+
+  // 导出结果里的目录应反映修正后的编号。
+  await panel.getByTestId('numbering-reflow-all').click();
+  const download = await exportAndDownload(page);
+  await download.saveAs('artifacts/numbering.epub');
+  const zip = await JSZip.loadAsync(readFileSync('artifacts/numbering.epub'));
+  const nav = (await zip.file('OEBPS/nav.xhtml')!.async('string')) ?? '';
+  expect(nav).toContain('第一章 甲');
+  expect(nav).toContain('第二章 丙');
+  expect(nav).toContain('第三章 乙');
+});
+
+test('detects volumes and shifts later chapter numbers from the editor', async ({ page }) => {
+  const text = `第一卷 山雨
+
+第一章 甲
+
+正文一。
+
+第二章 乙
+
+正文二。
+
+第三章 丙
+
+正文三。`;
+
+  await page.goto('/');
+  await page.getByTestId('file-input').setInputFiles({
+    name: '分卷测试.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(text, 'utf8'),
+  });
+
+  await expect(page.getByTestId('chapter-count')).toHaveText('3');
+  await expect(page.getByTestId('volume-count')).toHaveText('1');
+  await expect(page.getByTestId('chapter-list-count')).toContainText('1 卷');
+
+  const frame = page.frameLocator('#preview-frame');
+  await expect(frame.locator('section.chapter')).toHaveClass(/is-volume/);
+
+  // 把第一章改成第五章，并勾选「同步顺延后续章节」。
+  await page.getByTestId('chapter-select').selectOption('1');
+  await page.getByTestId('edit-chapter').click();
+  await expect(page.getByTestId('chapter-editor')).toBeVisible();
+  await expect(page.getByTestId('chapter-editor-shift')).toBeVisible();
+  await page.getByTestId('chapter-editor-marker').fill('第五章');
+  await page.getByTestId('chapter-editor-save').click();
+  await expect(page.getByTestId('chapter-editor')).toHaveCount(0);
+
+  await expect(frame.locator('.chapter-number')).toHaveText('第五章');
+  await page.getByTestId('chapter-select').selectOption('2');
+  await expect(frame.locator('.chapter-number')).toHaveText('第六章');
+  await page.getByTestId('chapter-select').selectOption('3');
+  await expect(frame.locator('.chapter-number')).toHaveText('第七章');
+
+  const download = await exportAndDownload(page);
+  await download.saveAs('artifacts/volume-shift.epub');
+  const zip = await JSZip.loadAsync(readFileSync('artifacts/volume-shift.epub'));
+  const nav = (await zip.file('OEBPS/nav.xhtml')!.async('string')) ?? '';
+  expect(nav).toContain('第一卷 山雨');
+  expect(nav).toContain('第五章 甲');
+  expect(nav).toContain('第七章 丙');
+});

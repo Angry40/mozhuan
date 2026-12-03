@@ -146,3 +146,87 @@ describe('buildBook', () => {
     expect(book.stats.paragraphs).toBe(4);
   });
 });
+
+describe('buildBook numbering and volumes', () => {
+  it('counts volumes separately from chapters', () => {
+    const text = `第一卷 上
+
+第一章 甲
+
+正文。
+
+第二卷 下
+
+第一章 乙
+
+正文。`;
+    const book = buildBook(text, cloneOptions());
+    expect(book.stats.chapters).toBe(2);
+    expect(book.stats.volumes).toBe(2);
+  });
+
+  it('warns when numbering anomalies are found', () => {
+    const text = `第一章 甲
+
+正文。
+
+第三章 丙
+
+正文。`;
+    const book = buildBook(text, cloneOptions());
+    expect(book.warnings.some((warning) => warning.code === 'numbering')).toBe(true);
+    expect(book.numbering.anomalies.length).toBeGreaterThan(0);
+  });
+
+  it('stays quiet for a clean book', () => {
+    const book = buildBook(sampleText, cloneOptions());
+    expect(book.warnings.some((warning) => warning.code === 'numbering')).toBe(false);
+    expect(book.numbering.anomalies).toEqual([]);
+  });
+
+  it('tracks the owning volume for each chapter', () => {
+    const text = `第一卷 上
+
+第一章 甲
+
+正文。
+
+第二卷 下
+
+第一章 乙
+
+正文。`;
+    const book = buildBook(text, cloneOptions());
+    expect(book.chapters[0].volumeId).toBeNull();
+    expect(book.chapters[1].volumeId).toBe(book.chapters[0].id);
+    expect(book.chapters[2].volumeId).toBeNull();
+    expect(book.chapters[3].volumeId).toBe(book.chapters[2].id);
+  });
+
+  it('respects an explicit numbering scope', () => {
+    const text = `第一卷 上
+
+第一章 甲
+
+正文。
+
+第二卷 下
+
+第一章 乙
+
+正文。`;
+    const volumeScoped = buildBook(
+      text,
+      cloneOptions({ title: { ...DEFAULT_OPTIONS.title, numberingScope: 'volume' } }),
+    );
+    expect(volumeScoped.numbering.scope).toBe('volume');
+    expect(volumeScoped.numbering.anomalies).toEqual([]);
+
+    const bookScoped = buildBook(
+      text,
+      cloneOptions({ title: { ...DEFAULT_OPTIONS.title, numberingScope: 'book' } }),
+    );
+    expect(bookScoped.numbering.scope).toBe('book');
+    expect(bookScoped.numbering.anomalies.length).toBeGreaterThan(0);
+  });
+});
