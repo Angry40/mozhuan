@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { illustrationDataUri, readIllustrationFile } from '../core/illustrations';
 import { buildParagraphs } from '../core/paragraphs';
+import { parseHeading } from '../core/titles';
 import type { Chapter, ChapterIllustration } from '../core/types';
 
 function textStats(
@@ -34,12 +35,21 @@ export function ChapterEditor({
   onSave,
   onReset,
   onClose,
+  shiftScope,
 }: {
   chapter: Chapter;
   originalParagraphs: string[];
   hasOverride: boolean;
   dropHiddenBlankLines: boolean;
-  onSave: (payload: { title: string; paragraphs: string[]; illustrations: ChapterIllustration[] }) => void;
+  onSave: (payload: {
+    title: string;
+    paragraphs: string[];
+    illustrations: ChapterIllustration[];
+    number?: number;
+    shift?: 'book' | 'volume' | null;
+  }) => void;
+  /** 「后续章节同步顺延」的可选作用域；为 null 时不显示该勾选。 */
+  shiftScope: 'book' | 'volume' | null;
   onReset: () => void;
   onClose: () => void;
 }) {
@@ -51,6 +61,7 @@ export function ChapterEditor({
     (chapter.illustrations ?? []).map((item) => ({ ...item })),
   );
   const [illustrationError, setIllustrationError] = useState<string | null>(null);
+  const [shiftAfter, setShiftAfter] = useState(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -120,6 +131,12 @@ export function ChapterEditor({
 
   const fullTitle = [marker.trim(), subtitle.trim()].filter(Boolean).join(' ');
 
+  // 序号里写的是几，就把它当作这一章的显式章号。改号与标题分开发送，
+  // 这样后续章节可以按差值顺延，而不是只改首行文字。
+  const markerParts = parseHeading(marker.trim());
+  const targetNumber = markerParts && !markerParts.special ? markerParts.numberValue : null;
+  const numberChanged = targetNumber !== null && targetNumber !== chapter.number;
+
   return (
     <div
       className="modal-backdrop"
@@ -176,6 +193,29 @@ export function ChapterEditor({
             data-testid="chapter-editor-subtitle"
           />
         </div>
+
+        {shiftScope ? (
+          <label
+            className={`chapter-editor-shift${numberChanged ? '' : ' is-idle'}`}
+            data-testid="chapter-editor-shift"
+          >
+            <input
+              type="checkbox"
+              checked={shiftAfter && numberChanged}
+              disabled={!numberChanged}
+              onChange={(event) => setShiftAfter(event.target.checked)}
+            />
+            <span>
+              {numberChanged && targetNumber !== null
+                ? `同步顺延后续章节（本章 ${chapter.number ?? '—'} → ${targetNumber}${
+                    chapter.number !== null
+                      ? `，后续 ${targetNumber - chapter.number > 0 ? '+' : ''}${targetNumber - chapter.number}`
+                      : ''
+                  }）`
+                : '同步顺延后续章节：改动上面的章节序号后可用'}
+            </span>
+          </label>
+        ) : null}
 
         <p className="chapter-editor-hint">
           序号与标题会套用当前标题版式（编号格式、装饰等）；正文一行一段，空行按当前“过滤空行和空白行”选项处理。保存后只影响当前预览和导出，不会修改源文件。
@@ -290,6 +330,8 @@ export function ChapterEditor({
               onClick={() =>
                 onSave({
                   title: fullTitle,
+                  number: targetNumber ?? undefined,
+                  shift: shiftAfter ? shiftScope : null,
                   paragraphs: buildParagraphs(text, { dropHiddenBlankLines }),
                   illustrations: illustrations.map((item) => ({
                     ...item,

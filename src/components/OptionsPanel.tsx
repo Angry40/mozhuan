@@ -4,6 +4,7 @@ import {
   type ImageRemoval,
   type NumberFormat,
   type Options,
+  type VolumeScope,
 } from '../core/types';
 import { Segmented, Slider, Switch } from './controls';
 
@@ -218,6 +219,21 @@ export function OptionsPanel({
           />
         </div>
 
+        <div className="inline-field">
+          <span className="inline-label">章号计数</span>
+          <Segmented<VolumeScope>
+            label="章号计数作用域"
+            value={options.title.numberingScope}
+            onChange={(numberingScope) => patchTitle({ numberingScope })}
+            testIdPrefix="numbering-scope"
+            options={[
+              { value: 'auto', label: '自动判断' },
+              { value: 'book', label: '全书连续' },
+              { value: 'volume', label: '每卷重置' },
+            ]}
+          />
+        </div>
+
         <div className="sub-switches">
           <Switch
             checked={options.title.cleanNoise}
@@ -230,7 +246,7 @@ export function OptionsPanel({
             checked={options.title.autofillNumber}
             onChange={(autofillNumber) => patchTitle({ autofillNumber })}
             label="自动补全缺失章号"
-            description="没有“第X章”标题时，尝试识别无编号短标题并补号。"
+            description="没有“第X章”标题时，尝试识别无编号短标题并按上一章顺延补号。"
             testId="toggle-autofill"
           />
         </div>

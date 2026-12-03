@@ -31,7 +31,10 @@ export function ChapterList({
         <span className="step">目录</span>
         <h2>全书章节</h2>
         <span className="panel-hint" data-testid="chapter-list-count">
-          {chapters.length} 章
+          {chapters.filter((chapter) => chapter.kind !== 'volume').length} 章
+          {chapters.some((chapter) => chapter.kind === 'volume')
+            ? ` · ${chapters.filter((chapter) => chapter.kind === 'volume').length} 卷`
+            : ''}
         </span>
       </div>
 
@@ -43,18 +46,23 @@ export function ChapterList({
             <button
               key={chapter.id}
               type="button"
-              className={`chapter-item${index === activeIndex ? ' is-active' : ''}`}
+              className={`chapter-item${index === activeIndex ? ' is-active' : ''}${
+                chapter.kind === 'volume' ? ' is-volume' : ''
+              }`}
               data-active={index === activeIndex ? 'true' : 'false'}
               onClick={() => onSelect(index)}
               data-testid={`chapter-item-${index}`}
             >
-              <span className="chapter-number">{String(index + 1).padStart(2, '0')}</span>
+              <span className="chapter-number">
+                {chapter.kind === 'volume' ? '卷' : String(index + 1).padStart(2, '0')}
+              </span>
               <span className="chapter-name" title={chapter.title.toc}>
                 {chapter.title.toc}
               </span>
               <span className="chapter-meta">
-                {chapter.imagesRemoved > 0 ? `−${chapter.imagesRemoved} 图 · ` : ''}
-                {chapter.paragraphs.length} 段
+                {chapter.kind === 'volume'
+                  ? '分卷'
+                  : `${chapter.imagesRemoved > 0 ? `−${chapter.imagesRemoved} 图 · ` : ''}${chapter.paragraphs.length} 段`}
               </span>
             </button>
           ))}
